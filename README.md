@@ -4,13 +4,13 @@ Aplicativo local para criar vídeos verticais 9:16 a partir do áudio de um depo
 
 ## Como abrir
 
-Dê dois cliques em `Abrir Gerador.vbs`.
+Dê dois cliques em `Abrir Gerador.pyw`.
 
-Esse arquivo abre o aplicativo sem Prompt de Comando. Na primeira vez, com internet, o programa baixa e instala sozinho o que faltar: Python, se o computador ainda não tiver, as bibliotecas do aplicativo e o conversor de vídeo. Depois disso, o navegador abre direto.
+Esse arquivo abre o aplicativo sem Prompt de Comando. Na primeira vez, com internet, o programa instala sozinho as bibliotecas e o conversor de vídeo. Depois disso, o navegador abre direto.
 
 Para encerrar, feche a janela pequena do Gerador de vídeos.
 
-O ZIP do GitHub não traz executável, porque o Chrome costuma bloquear esse tipo de arquivo dentro do pacote.
+O ZIP do GitHub não traz `.exe`, `.vbs` nem `.ps1`, porque o Chrome costuma bloquear esses arquivos dentro do pacote.
 
 ## Como usar
 
@@ -26,8 +26,7 @@ Os ajustes de cor, velocidade da onda e tela final ficam em **Ajustes de cor, on
 
 | Arquivo | Função |
 |---------|--------|
-| `Abrir Gerador.vbs` | Abre o aplicativo com dois cliques, sem Prompt de Comando |
-| `preparar.ps1` | Baixa o Python se o computador ainda não tiver |
+| `Abrir Gerador.pyw` | Abre o aplicativo com dois cliques, sem Prompt de Comando |
 | `launcher.py` | Instala as dependências e abre o navegador |
 | `app.py` | Tela do aplicativo |
 | `renderer.py` | Montagem do vídeo |

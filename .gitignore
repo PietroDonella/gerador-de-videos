@@ -11,3 +11,7 @@ dist/
 *.spec
 *.log
 *.exe
+*.vbs
+*.ps1
+*.bat
+*.cmd
