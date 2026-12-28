@@ -90,6 +90,34 @@ def python_works(exe: Path | str) -> bool:
     return proc.returncode == 0 and bool(proc.stdout.strip())
 
 
+def python_version(exe: Path | str) -> tuple[int, int] | None:
+    try:
+        proc = subprocess.run(
+            [str(exe), "-c", "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            stdin=subprocess.DEVNULL,
+            **hidden_kwargs(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    text = proc.stdout.strip()
+    try:
+        major, minor = text.split(".")
+        return int(major), int(minor)
+    except ValueError:
+        return None
+
+
+def python_supported(exe: Path | str) -> bool:
+    version = python_version(exe)
+    # onnxruntime, usado pela transcrição, ainda não publica versão para Python 3.15.
+    return version is not None and (3, 11) <= version <= (3, 14)
+
+
 def deps_ready(exe: Path) -> bool:
     try:
         proc = subprocess.run(
@@ -100,7 +128,7 @@ def deps_ready(exe: Path) -> bool:
             ],
             capture_output=True,
             text=True,
-            timeout=40,
+            timeout=90,
             stdin=subprocess.DEVNULL,
             **hidden_kwargs(),
         )
@@ -110,7 +138,15 @@ def deps_ready(exe: Path) -> bool:
 
 
 def find_system_python() -> Path | None:
-    candidates: list[list[str]] = [["py", "-3"], ["python"], ["python3"]]
+    candidates: list[list[str]] = [
+        ["py", "-3.12"],
+        ["py", "-3.11"],
+        ["py", "-3.13"],
+        ["py", "-3.14"],
+        ["py", "-3"],
+        ["python"],
+        ["python3"],
+    ]
     for cmd in candidates:
         try:
             proc = subprocess.run(
@@ -126,7 +162,7 @@ def find_system_python() -> Path | None:
         if proc.returncode != 0:
             continue
         exe = Path(proc.stdout.strip().strip('"'))
-        if exe.is_file() and python_works(exe):
+        if exe.is_file() and python_works(exe) and python_supported(exe):
             return exe
     return None
 
@@ -176,17 +212,19 @@ def ensure_embed_python(status) -> Path:
 
 
 def ensure_python(status) -> Path:
-    if VENV_PYTHON.is_file() and python_works(VENV_PYTHON):
+    if VENV_PYTHON.is_file() and python_works(VENV_PYTHON) and python_supported(VENV_PYTHON):
         return VENV_PYTHON
-    if EMBED_PYTHON.is_file() and python_works(EMBED_PYTHON):
+    if EMBED_PYTHON.is_file() and python_works(EMBED_PYTHON) and python_supported(EMBED_PYTHON):
         return EMBED_PYTHON
 
     system_python = find_system_python()
     if system_python is not None:
         status("Preparando o ambiente do aplicativo…")
         try:
+            if (ROOT / ".venv").exists():
+                shutil.rmtree(ROOT / ".venv", ignore_errors=True)
             run_checked([str(system_python), "-m", "venv", str(ROOT / ".venv")], timeout=180)
-            if VENV_PYTHON.is_file() and python_works(VENV_PYTHON):
+            if VENV_PYTHON.is_file() and python_works(VENV_PYTHON) and python_supported(VENV_PYTHON):
                 return VENV_PYTHON
         except Exception as exc:
             log(f"venv falhou: {exc}")
@@ -194,9 +232,7 @@ def ensure_python(status) -> Path:
     return ensure_embed_python(status)
 
 
-def ensure_packages(python_exe: Path, status) -> None:
-    if deps_ready(python_exe):
-        return
+def install_packages(python_exe: Path, status) -> None:
     status("Instalando as dependências. Isso pode levar alguns minutos…")
     run_checked([str(python_exe), "-m", "pip", "install", "--upgrade", "pip"], timeout=300)
     run_checked(
@@ -205,6 +241,26 @@ def ensure_packages(python_exe: Path, status) -> None:
     )
     if not deps_ready(python_exe):
         raise RuntimeError("As dependências foram instaladas, mas o aplicativo ainda não abre.")
+
+
+def ensure_packages(python_exe: Path, status) -> Path:
+    log(f"python {python_version(python_exe)} {python_exe}")
+    if deps_ready(python_exe):
+        return python_exe
+    try:
+        install_packages(python_exe, status)
+        return python_exe
+    except Exception as exc:
+        log(f"instalação falhou: {exc}")
+        if Path(python_exe).resolve() == EMBED_PYTHON.resolve() and EMBED_PYTHON.is_file():
+            raise RuntimeError(
+                "Não foi possível instalar as bibliotecas da transcrição. "
+                "Confira a internet e abra o aplicativo de novo."
+            ) from exc
+        status("Tentando de novo com o Python compatível…")
+        embed = ensure_embed_python(status)
+        install_packages(embed, status)
+        return embed
 
 
 def ffmpeg_ready() -> bool:
@@ -304,10 +360,22 @@ def wait_until_ready(proc: subprocess.Popen[str] | None, status) -> None:
     raise RuntimeError("O aplicativo demorou demais para abrir.")
 
 
+def friendly_error(exc: Exception) -> str:
+    text = str(exc)
+    if "onnxruntime" in text or "No matching distribution" in text:
+        return (
+            "A instalação falhou porque este Python não serve para a transcrição. "
+            "Feche esta janela e abra o aplicativo de novo."
+        )
+    if len(text) > 280:
+        return text[:280] + "…"
+    return text
+
+
 def prepare(status) -> tuple[Path, subprocess.Popen[str] | None]:
     status("Conferindo o aplicativo…")
     python_exe = ensure_python(status)
-    ensure_packages(python_exe, status)
+    python_exe = ensure_packages(python_exe, status)
     ensure_ffmpeg(status)
     proc = start_app(python_exe)
     wait_until_ready(proc, status)
@@ -336,7 +404,7 @@ def run_gui() -> None:
 
     root = tk.Tk()
     root.title("Gerador de vídeos")
-    root.geometry("460x220")
+    root.geometry("520x280")
     root.resizable(False, False)
     root.configure(bg="#f6f1e8")
 
@@ -354,7 +422,7 @@ def run_gui() -> None:
         font=("Segoe UI", 10),
         bg="#f6f1e8",
         fg="#5c5148",
-        wraplength=400,
+        wraplength=460,
         justify="center",
     )
     message.pack(pady=8)
@@ -372,7 +440,7 @@ def run_gui() -> None:
             updates.put(("ready", "O aplicativo abriu no navegador."))
         except Exception as exc:
             log(f"erro: {exc}")
-            updates.put(("error", str(exc)))
+            updates.put(("error", friendly_error(exc)))
 
     def poll() -> None:
         try:
