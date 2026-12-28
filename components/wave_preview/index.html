@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    html, body { margin: 0; background: transparent; font-family: "Segoe UI", sans-serif; }
+    .box {
+      background: #f6efe3;
+      border-radius: 14px;
+      padding: 12px 14px 10px;
+    }
+    canvas { display: block; width: 100%; height: 92px; }
+    p { margin: 6px 0 0; color: #8d7f70; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <canvas id="wave" width="900" height="92"></canvas>
+    <p>Exemplo da onda. O som atual entra pela direita. A velocidade não altera o áudio.</p>
+  </div>
+  <script>
+    const canvas = document.getElementById("wave");
+    const ctx = canvas.getContext("2d");
+    let envelope = [];
+    let step = 2;
+    let accent = "#6B5644";
+    let frame = 0;
+    let timer = null;
+
+    function send(type, data) {
+      window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data), "*");
+    }
+
+    function levelAt(index) {
+      if (index < 0 || index >= envelope.length) return 0;
+      return envelope[index] || 0;
+    }
+
+    function paint() {
+      const n = 72;
+      const gap = 4;
+      const barW = Math.max(3, (canvas.width - gap * (n - 1)) / n);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = accent;
+      const cy = canvas.height / 2;
+      for (let i = 0; i < n; i++) {
+        const age = (n - 1 - i) * step;
+        const level = levelAt(frame - age);
+        const h = Math.max(6, 8 + level * (canvas.height - 16));
+        const x = i * (barW + gap);
+        const r = barW / 2;
+        ctx.beginPath();
+        ctx.moveTo(x + r, cy - h / 2);
+        ctx.arcTo(x + barW, cy - h / 2, x + barW, cy + h / 2, r);
+        ctx.arcTo(x + barW, cy + h / 2, x, cy + h / 2, r);
+        ctx.arcTo(x, cy + h / 2, x, cy - h / 2, r);
+        ctx.arcTo(x, cy - h / 2, x + barW, cy - h / 2, r);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    function tick() {
+      if (!envelope.length) return;
+      frame = (frame + 1) % envelope.length;
+      paint();
+    }
+
+    window.addEventListener("message", (event) => {
+      if (!event.data || event.data.type !== "streamlit:render") return;
+      const args = event.data.args || {};
+      envelope = Array.isArray(args.envelope) ? args.envelope : [];
+      step = Math.max(1, Number(args.step) || 2);
+      accent = args.accent || accent;
+      frame = 0;
+      paint();
+      if (timer) clearInterval(timer);
+      timer = setInterval(tick, 1000 / 30);
+      send("streamlit:setFrameHeight", { height: document.body.scrollHeight + 4 });
+    });
+
+    send("streamlit:componentReady", { apiVersion: 1 });
+  </script>
+</body>
+</html>

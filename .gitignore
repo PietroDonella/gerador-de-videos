@@ -1,0 +1,12 @@
+.venv/
+runtime/
+ffmpeg/
+output/
+__pycache__/
+*.pyc
+*.pyo
+.streamlit/secrets.toml
+build/
+dist/
+*.spec
+*.log

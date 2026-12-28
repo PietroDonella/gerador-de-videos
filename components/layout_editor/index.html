@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    :root {
+      --ink: #3c342e;
+      --muted: #8d7f70;
+      --line: #e4d3b4;
+      --panel: #fffaf2;
+      --accent: #6b5644;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      font-family: "Segoe UI", Inter, sans-serif;
+      color: var(--ink);
+    }
+    .wrap {
+      display: grid;
+      grid-template-columns: 340px 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+    .stage-wrap {
+      background: #efe4cf;
+      border-radius: 16px;
+      padding: 10px;
+    }
+    canvas {
+      display: block;
+      width: 320px;
+      height: 569px;
+      border-radius: 10px;
+      cursor: default;
+      background: #f3e6c8;
+      touch-action: none;
+    }
+    .hint {
+      margin: 8px 2px 0;
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.35;
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 14px;
+    }
+    h2 {
+      margin: 0 0 8px;
+      font-size: 16px;
+    }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .chip {
+      border: 1px solid var(--line);
+      background: white;
+      border-radius: 999px;
+      padding: 5px 10px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .chip.active { background: var(--accent); color: white; border-color: var(--accent); }
+    .chip.locked { opacity: 0.7; cursor: default; }
+    label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+    input[type="text"], input[type="number"], select {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 7px 8px;
+      font-size: 14px;
+      background: white;
+    }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .grid-opts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin: 8px 2px 0;
+      font-size: 12px;
+      color: var(--ink);
+    }
+    .grid-opts label { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--ink); }
+    .locked-note {
+      margin-top: 12px;
+      padding: 10px;
+      border-radius: 10px;
+      background: #f6efe3;
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+    button.reset {
+      margin-top: 12px;
+      border: 0;
+      background: var(--accent);
+      color: white;
+      border-radius: 8px;
+      padding: 8px 12px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="stage-wrap">
+      <canvas id="stage" width="320" height="569"></canvas>
+      <p class="hint">Clique e arraste o fundo, a foto, os textos, a onda e a legenda. A grade ajuda a alinhar. O canto inferior direito redimensiona.</p>
+      <div class="grid-opts">
+        <label><input id="showGrid" type="checkbox" checked> Mostrar grade</label>
+        <label><input id="snapGrid" type="checkbox" checked> Encaixar na grade</label>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Editar elemento</h2>
+      <div class="chips" id="chips"></div>
+      <div id="fields"></div>
+      <div class="locked-note">O som atual aparece na ponta direita da onda e o histórico corre para a esquerda.</div>
+      <button class="reset" id="reset" type="button">Voltar ao layout da referência</button>
+    </div>
+  </div>
+  <script>
+    const VW = 1080, VH = 1920;
+    const SCALE = 320 / VW;
+    const GRID = 40;
+    const canvas = document.getElementById("stage");
+    const ctx = canvas.getContext("2d");
+
+    let layout = null;
+    let defaults = null;
+    let locked = null;
+    let bg = "#F3E6C8";
+    let accent = "#6B5644";
+    let photoImg = null;
+    let bgImg = null;
+    let subtitle = "A legenda aparece aqui";
+    let textTone = "default";
+    let defaultColors = {};
+    let waveColor = accent;
+    let selected = "highlight";
+    let drag = null;
+    let readySent = false;
+
+    function send(type, data) {
+      window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data), "*");
+    }
+    function setHeight() {
+      send("streamlit:setFrameHeight", { height: document.body.scrollHeight + 8 });
+    }
+    function emit() {
+      send("streamlit:setComponentValue", { value: { layout: layout }, dataType: "json" });
+    }
+
+    function clone(obj) { return JSON.parse(JSON.stringify(obj)); }
+
+    function textBox(item) {
+      const size = Number(item.font_size) || 32;
+      const text = item.text || " ";
+      ctx.font = (item.bold ? "700 " : "400 ") + size + "px Inter, Segoe UI, sans-serif";
+      const w = Math.max(40, ctx.measureText(text).width);
+      const h = size * 1.25;
+      let x = Number(item.x) || 0;
+      if (item.align === "center") x -= w / 2;
+      if (item.align === "right") x -= w;
+      return { x: x, y: Number(item.y) || 0, w: w, h: h };
+    }
+
+    function hitTest(px, py) {
+      const order = ["footer_handle", "footer_name", "credit", "highlight", "title", "subtitle", "wave", "photo", "background"];
+      for (const key of order) {
+        if (!layout[key]) continue;
+        if (key === "background" && !bgImg) continue;
+        if (key === "photo" && !photoImg) continue;
+        if (key === "photo" || key === "background" || key === "wave" || key === "subtitle") {
+          const p = layout[key];
+          if (px >= p.x && px <= p.x + p.w && py >= p.y && py <= p.y + p.h) return key;
+        } else {
+          const b = textBox(layout[key]);
+          const pad = 12;
+          if (px >= b.x - pad && px <= b.x + b.w + pad && py >= b.y - pad && py <= b.y + b.h + pad) return key;
+        }
+      }
+      return null;
+    }
+
+    function handleBox(key) {
+      if (key === "photo" || key === "background" || key === "wave" || key === "subtitle") {
+        const p = layout[key];
+        return { x: p.x + p.w, y: p.y + p.h };
+      }
+      const b = textBox(layout[key]);
+      return { x: b.x + b.w, y: b.y + b.h };
+    }
+
+    function drawRoundRect(x, y, w, h, r) {
+      const rr = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + rr, y);
+      ctx.arcTo(x + w, y, x + w, y + h, rr);
+      ctx.arcTo(x + w, y + h, x, y + h, rr);
+      ctx.arcTo(x, y + h, x, y, rr);
+      ctx.arcTo(x, y, x + w, y, rr);
+      ctx.closePath();
+    }
+
+    function drawBackground() {
+      if (!bgImg || !layout.background) return;
+      const p = layout.background;
+      const x = p.x * SCALE, y = p.y * SCALE, w = p.w * SCALE, h = p.h * SCALE;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x, y, w, h);
+      ctx.clip();
+      const ir = bgImg.width / bgImg.height;
+      const br = w / h;
+      let dw, dh, dx, dy;
+      if (ir > br) { dh = h; dw = h * ir; dx = x - (dw - w) / 2; dy = y; }
+      else { dw = w; dh = w / ir; dx = x; dy = y - (dh - h) / 2; }
+      ctx.drawImage(bgImg, dx, dy, dw, dh);
+      ctx.restore();
+    }
+
+    function drawPhoto() {
+      if (!photoImg || !layout.photo) return;
+      const p = layout.photo;
+      const x = p.x * SCALE, y = p.y * SCALE, w = p.w * SCALE, h = p.h * SCALE;
+      const r = Math.max(8, Math.min(w, h) * 0.045);
+      ctx.save();
+      drawRoundRect(x, y, w, h, r);
+      ctx.clip();
+      const ir = photoImg.width / photoImg.height;
+      const br = w / h;
+      let dw, dh, dx, dy;
+      if (ir > br) { dh = h; dw = h * ir; dx = x - (dw - w) / 2; dy = y; }
+      else { dw = w; dh = w / ir; dx = x; dy = y - (dh - h) * 0.42; }
+      ctx.drawImage(photoImg, dx, dy, dw, dh);
+      const fade = ctx.createLinearGradient(0, y + h * 0.82, 0, y + h);
+      fade.addColorStop(0, "rgba(0,0,0,0)");
+      fade.addColorStop(1, bg);
+      ctx.fillStyle = fade;
+      ctx.fillRect(x, y + h * 0.82, w, h * 0.18);
+      ctx.restore();
+      ctx.strokeStyle = "rgba(90,70,50,0.35)";
+      ctx.lineWidth = 1.5;
+      drawRoundRect(x, y, w, h, r);
+      ctx.stroke();
+    }
+
+    function drawWave() {
+      const b = layout.wave;
+      const n = 72;
+      const gap = 4 * SCALE;
+      const barW = Math.max(1.2, ((b.w - 4 * (n - 1)) / n) * SCALE);
+      const total = n * barW + (n - 1) * gap;
+      let x = (b.x + (b.w - total / SCALE) / 2) * SCALE;
+      const cy = (b.y + b.h / 2) * SCALE;
+      ctx.fillStyle = waveColor;
+      for (let i = 0; i < n; i++) {
+        const level = 0.18 + 0.82 * Math.abs(Math.sin(i * 0.33)) * (0.35 + 0.65 * (i / n));
+        const h = Math.max(3, (8 + level * (b.h - 16)) * SCALE);
+        roundBar(x, cy - h / 2, barW, h);
+        x += barW + gap;
+      }
+    }
+
+    function roundBar(x, y, w, h) {
+      const r = w / 2;
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    function drawTexts() {
+      ["title", "highlight", "credit", "footer_name", "footer_handle"].forEach((key) => {
+        const item = layout[key];
+        if (!item || !item.text) return;
+        const size = Number(item.font_size) * SCALE;
+        ctx.font = (item.bold ? "700 " : "400 ") + size + "px Inter, Segoe UI, sans-serif";
+        ctx.fillStyle = contrastFill(key, item);
+        ctx.textBaseline = "top";
+        ctx.textAlign = item.align === "center" ? "center" : item.align === "right" ? "right" : "left";
+        ctx.fillText(item.text, item.x * SCALE, item.y * SCALE);
+      });
+    }
+
+    function drawSubtitle() {
+      const b = layout.subtitle;
+      ctx.fillStyle = textTone === "dark" ? "#FFF8F0" : textTone === "light" ? "#2C241E" : "#372e28";
+      ctx.font = "700 " + (46 * SCALE) + "px Inter, Segoe UI, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      const words = (subtitle || "").split(" ");
+      const lines = [];
+      let cur = "";
+      words.forEach((w) => {
+        const test = cur ? cur + " " + w : w;
+        if (ctx.measureText(test).width < b.w * SCALE) cur = test;
+        else { if (cur) lines.push(cur); cur = w; }
+      });
+      if (cur) lines.push(cur);
+      const shown = lines.slice(0, 3);
+      let y = (b.y + 24) * SCALE;
+      shown.forEach((line) => {
+        ctx.fillText(line, (b.x + b.w / 2) * SCALE, y);
+        y += 58 * SCALE;
+      });
+    }
+
+    function drawSelection() {
+      if (!selected || !layout[selected]) return;
+      let box;
+      if (selected === "photo" || selected === "background" || selected === "wave" || selected === "subtitle") {
+        const p = layout[selected];
+        box = { x: p.x, y: p.y, w: p.w, h: p.h };
+      } else {
+        box = textBox(layout[selected]);
+      }
+      ctx.strokeStyle = "#2f6fed";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(box.x * SCALE, box.y * SCALE, box.w * SCALE, box.h * SCALE);
+      ctx.setLineDash([]);
+      const hx = (box.x + box.w) * SCALE;
+      const hy = (box.y + box.h) * SCALE;
+      ctx.fillStyle = "#2f6fed";
+      ctx.fillRect(hx - 5, hy - 5, 10, 10);
+    }
+
+    function gridOn() {
+      const el = document.getElementById("showGrid");
+      return !el || el.checked;
+    }
+    function snapOn() {
+      const el = document.getElementById("snapGrid");
+      return !el || el.checked;
+    }
+    function snap(v) {
+      if (!snapOn()) return v;
+      return Math.round(v / GRID) * GRID;
+    }
+
+    function drawGrid() {
+      if (!gridOn()) return;
+      ctx.save();
+      ctx.lineWidth = 1;
+      for (let x = 0; x <= VW; x += GRID) {
+        const major = x % (GRID * 3) === 0;
+        ctx.strokeStyle = major ? "rgba(70, 52, 36, 0.34)" : "rgba(70, 52, 36, 0.14)";
+        ctx.beginPath();
+        ctx.moveTo(Math.round(x * SCALE) + 0.5, 0);
+        ctx.lineTo(Math.round(x * SCALE) + 0.5, VH * SCALE);
+        ctx.stroke();
+      }
+      for (let y = 0; y <= VH; y += GRID) {
+        const major = y % (GRID * 3) === 0;
+        ctx.strokeStyle = major ? "rgba(70, 52, 36, 0.34)" : "rgba(70, 52, 36, 0.14)";
+        ctx.beginPath();
+        ctx.moveTo(0, Math.round(y * SCALE) + 0.5);
+        ctx.lineTo(VW * SCALE, Math.round(y * SCALE) + 0.5);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = "rgba(47, 111, 237, 0.55)";
+      ctx.beginPath();
+      ctx.moveTo(Math.round((VW / 2) * SCALE) + 0.5, 0);
+      ctx.lineTo(Math.round((VW / 2) * SCALE) + 0.5, VH * SCALE);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawLockedMarks() {
+      ctx.save();
+      ctx.strokeStyle = "rgba(80,70,60,0.28)";
+      ctx.setLineDash([4, 4]);
+      ["wave", "subtitle"].forEach((key) => {
+        const b = locked[key];
+        ctx.strokeRect(b.x * SCALE, b.y * SCALE, b.w * SCALE, b.h * SCALE);
+      });
+      ctx.restore();
+    }
+
+    function isDefaultColor(key, item) {
+      const base = String(defaultColors[key] || "").toUpperCase();
+      const current = String(item.color || "").toUpperCase();
+      return !base || current === base;
+    }
+    function contrastFill(key, item) {
+      if (!isDefaultColor(key, item)) return item.color || "#3c342e";
+      if (textTone === "dark") return item.bold ? "#FFF8F0" : "#F3E6D4";
+      if (textTone === "light") return item.bold ? "#2C241E" : "#4A3F36";
+      return item.color || "#3c342e";
+    }
+
+    function paint() {
+      if (!layout) return;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      drawBackground();
+      drawPhoto();
+      drawWave();
+      drawTexts();
+      drawSubtitle();
+      drawGrid();
+      drawSelection();
+    }
+
+    function renderPanel() {
+      const chips = document.getElementById("chips");
+      const items = [
+        ["title", "Título"],
+        ["highlight", "Destaque"],
+        ["credit", "Nome"],
+        ["footer_name", "Rodapé"],
+        ["footer_handle", "Arroba"],
+      ];
+      items.push(["wave", "Onda"], ["subtitle", "Legenda"]);
+      if (photoImg) items.unshift(["photo", "Foto"]);
+      if (bgImg) items.unshift(["background", "Fundo"]);
+      chips.innerHTML = "";
+      items.forEach(([key, label]) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "chip" + (selected === key ? " active" : "");
+        btn.textContent = label;
+        btn.onclick = () => { selected = key; renderPanel(); paint(); };
+        chips.appendChild(btn);
+      });
+      const fields = document.getElementById("fields");
+      if (selected === "photo" || selected === "background" || selected === "wave" || selected === "subtitle") {
+        const p = layout[selected];
+        const maxW = selected === "background" ? 1600 : 1080;
+        const maxH = selected === "background" ? 2400 : 800;
+        fields.innerHTML = `
+          <div class="row">
+            <div><label>Largura</label><input id="pw" type="number" value="${Math.round(p.w)}"></div>
+            <div><label>Altura</label><input id="ph" type="number" value="${Math.round(p.h)}"></div>
+          </div>`;
+        const applyPhoto = () => {
+          const nextW = clamp(Number(document.getElementById("pw").value) || p.w, 80, maxW);
+          const nextH = clamp(Number(document.getElementById("ph").value) || p.h, 40, maxH);
+          layout[selected].w = snapOn() ? Math.max(40, snap(p.x + nextW) - p.x) : nextW;
+          layout[selected].h = snapOn() ? Math.max(40, snap(p.y + nextH) - p.y) : nextH;
+          paint();
+          emit();
+        };
+        document.getElementById("pw").onchange = applyPhoto;
+        document.getElementById("ph").onchange = applyPhoto;
+        return;
+      }
+      const item = layout[selected];
+      if (!item) return;
+      fields.innerHTML = `
+        <label>Texto</label>
+        <input id="txt" type="text" value="${escapeAttr(item.text || "")}">
+        <div class="row">
+          <div><label>Tamanho</label><input id="fs" type="number" value="${Math.round(item.font_size)}"></div>
+          <div><label>Cor</label><input id="col" type="text" value="${escapeAttr(contrastFill(selected, item))}"></div>
+        </div>
+        <label>Alinhamento</label>
+        <select id="al">
+          <option value="left">Esquerda</option>
+          <option value="center">Centro</option>
+          <option value="right">Direita</option>
+        </select>`;
+      document.getElementById("al").value = item.align || "left";
+      const applyText = () => {
+        item.text = document.getElementById("txt").value;
+        const nextSize = clamp(Number(document.getElementById("fs").value) || item.font_size, 16, 120);
+        item.font_size = snapOn() ? clamp(Math.round(nextSize / 4) * 4, 16, 120) : nextSize;
+        const typed = (document.getElementById("col").value || "").trim();
+        const shown = contrastFill(selected, item);
+        if (typed && typed.toUpperCase() !== String(shown).toUpperCase()) item.color = typed;
+        item.align = document.getElementById("al").value;
+        paint();
+        emit();
+      };
+      ["txt", "fs", "col", "al"].forEach((id) => {
+        document.getElementById(id).onchange = applyText;
+      });
+      document.getElementById("txt").oninput = () => {
+        item.text = document.getElementById("txt").value;
+        paint();
+      };
+    }
+
+    function escapeAttr(s) {
+      return String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+    }
+    function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+    function canvasPoint(ev) {
+      const rect = canvas.getBoundingClientRect();
+      const x = (ev.clientX - rect.left) * (canvas.width / rect.width) / SCALE;
+      const y = (ev.clientY - rect.top) * (canvas.height / rect.height) / SCALE;
+      return { x, y };
+    }
+
+    canvas.addEventListener("pointerdown", (ev) => {
+      if (!layout) return;
+      const pt = canvasPoint(ev);
+      if (selected) {
+        const h = handleBox(selected);
+        if (Math.hypot(pt.x - h.x, pt.y - h.y) < 28) {
+          drag = { mode: "resize", key: selected, x: pt.x, y: pt.y, start: clone(layout[selected]) };
+          canvas.setPointerCapture(ev.pointerId);
+          return;
+        }
+      }
+      const key = hitTest(pt.x, pt.y);
+      if (!key) return;
+      selected = key;
+      drag = { mode: "move", key: key, x: pt.x, y: pt.y, start: clone(layout[key]) };
+      canvas.setPointerCapture(ev.pointerId);
+      canvas.style.cursor = "grabbing";
+      renderPanel();
+      paint();
+    });
+
+    canvas.addEventListener("pointermove", (ev) => {
+      if (!drag || !layout) return;
+      const pt = canvasPoint(ev);
+      const dx = pt.x - drag.x;
+      const dy = pt.y - drag.y;
+      const item = layout[drag.key];
+      if (drag.mode === "move") {
+        item.x = snap(clamp(drag.start.x + dx, -40, VW - 40));
+        item.y = snap(clamp(drag.start.y + dy, 0, VH - 40));
+      } else if (drag.key === "photo" || drag.key === "background" || drag.key === "wave" || drag.key === "subtitle") {
+        const maxW = drag.key === "background" ? 1600 : 1080;
+        const maxH = drag.key === "background" ? 2400 : (drag.key === "photo" ? 1200 : 800);
+        const minW = drag.key === "wave" || drag.key === "subtitle" ? 160 : 180;
+        const minH = drag.key === "wave" ? 40 : drag.key === "subtitle" ? 80 : 180;
+        const right = clamp(drag.start.x + drag.start.w + dx, drag.start.x + minW, drag.start.x + maxW);
+        const bottom = clamp(drag.start.y + drag.start.h + dy, drag.start.y + minH, drag.start.y + maxH);
+        item.w = snapOn() ? Math.max(minW, snap(right) - item.x) : right - item.x;
+        item.h = snapOn() ? Math.max(minH, snap(bottom) - item.y) : bottom - item.y;
+      } else {
+        const next = drag.start.font_size + dy * 0.35;
+        item.font_size = snapOn() ? clamp(Math.round(next / 4) * 4, 16, 120) : clamp(next, 16, 120);
+      }
+      paint();
+    });
+
+    function endDrag() {
+      if (!drag) return;
+      drag = null;
+      canvas.style.cursor = "default";
+      renderPanel();
+      emit();
+    }
+    canvas.addEventListener("pointerup", endDrag);
+    canvas.addEventListener("pointercancel", endDrag);
+
+    document.getElementById("showGrid").onchange = () => paint();
+    document.getElementById("snapGrid").onchange = () => paint();
+
+    document.getElementById("reset").onclick = () => {
+      layout = clone(defaults);
+      selected = "highlight";
+      renderPanel();
+      paint();
+      emit();
+    };
+
+    window.addEventListener("message", (event) => {
+      if (!event.data || event.data.type !== "streamlit:render") return;
+      const args = event.data.args || {};
+      defaults = clone(args.defaults || args.layout);
+      locked = args.locked;
+      bg = args.bg || bg;
+      accent = args.accent || accent;
+      textTone = args.text_tone || "default";
+      defaultColors = args.default_colors || {};
+      waveColor = textTone === "dark" ? "#F3E6D4" : textTone === "light" ? "#3C342E" : accent;
+      subtitle = args.subtitle || subtitle;
+      if (!drag) {
+        layout = clone(args.layout);
+      }
+      const src = args.photo || "";
+      if (src && (!photoImg || photoImg.src !== src)) {
+        const img = new Image();
+        img.onload = () => { photoImg = img; paint(); };
+        img.src = src;
+      } else if (!src) {
+        photoImg = null;
+        if (selected === "photo") selected = "highlight";
+      }
+      const bgSrc = args.background || "";
+      if (bgSrc && (!bgImg || bgImg.src !== bgSrc)) {
+        const img = new Image();
+        img.onload = () => { bgImg = img; renderPanel(); paint(); };
+        img.src = bgSrc;
+      } else if (!bgSrc) {
+        bgImg = null;
+        if (selected === "background") selected = "photo";
+      }
+      renderPanel();
+      paint();
+      setHeight();
+    });
+
+    send("streamlit:componentReady", { apiVersion: 1 });
+  </script>
+</body>
+</html>
