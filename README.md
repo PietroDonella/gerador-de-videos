@@ -25,6 +25,7 @@ Os ajustes de cor, velocidade da onda e tela final ficam em **Ajustes de cor, on
 | Arquivo | Função |
 |---------|--------|
 | `Abrir Gerador.exe` | Abre o aplicativo e instala as dependências |
+| `AbrirGerador.cs` | Código do abridor do Windows |
 | `app.py` | Tela do aplicativo |
 | `launcher.py` | Preparação automática usada pelo executável |
 | `renderer.py` | Montagem do vídeo |
